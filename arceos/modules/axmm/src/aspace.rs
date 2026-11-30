@@ -91,6 +91,16 @@ impl AddrSpace {
         self.areas.find_free_area(hint, size, limit)
     }
 
+    /// Find page-aligned space for an application mapping.
+    pub fn find_mmap_area(&self, size: usize, hint: usize) -> Option<VirtAddr> {
+        let low = self.base().as_usize().max(PAGE_SIZE_4K);
+        let start = VirtAddr::from_usize(low).align_up_4k();
+        let limit = VirtAddrRange::from_start_size(start, self.end() - start);
+        let hint = VirtAddr::from_usize(hint.max(start.as_usize())).align_down_4k();
+        self.find_free_area(hint, size, limit)
+            .or_else(|| self.find_free_area(start, size, limit))
+    }
+
     /// Add a new linear mapping.
     ///
     /// The mapping is linear, i.e., `start_vaddr` is mapped to `start_paddr`,

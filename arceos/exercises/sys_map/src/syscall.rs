@@ -140,7 +140,90 @@ fn sys_mmap(
     fd: i32,
     _offset: isize,
 ) -> isize {
-    unimplemented!("no sys_mmap!");
+    use axhal::mem::{MemoryAddr, VirtAddr, PAGE_SIZE_4K};
+
+    let invalid = -(LinuxError::EINVAL.code() as isize);
+    let no_memory = -(LinuxError::ENOMEM.code() as isize);
+
+    let Some(protection) = MmapProt::from_bits(prot) else {
+        return invalid;
+    };
+    let Some(map_flags) = MmapFlags::from_bits(flags) else {
+        return invalid;
+    };
+    // Shared writeback and replacement of existing mappings are not supported.
+    if !map_flags.contains(MmapFlags::MAP_PRIVATE)
+        || map_flags.intersects(MmapFlags::MAP_SHARED | MmapFlags::MAP_FIXED)
+    {
+        return -(LinuxError::ENOSYS.code() as isize);
+    }
+    if length == 0 || _offset < 0 || (_offset as usize) % PAGE_SIZE_4K != 0 {
+        return invalid;
+    }
+    let Some(size) = length.checked_add(PAGE_SIZE_4K - 1)
+        .map(|n| n & !(PAGE_SIZE_4K - 1))
+        .filter(|n| *n <= isize::MAX as usize)
+    else {
+        return invalid;
+    };
+
+    let mut data = alloc::vec::Vec::new();
+    if data.try_reserve_exact(length).is_err() {
+        return no_memory;
+    }
+    data.resize(length, 0u8);
+
+    if !map_flags.contains(MmapFlags::MAP_ANONYMOUS) {
+        // Preserve the descriptor offset while loading the private copy.
+        let saved = api::sys_lseek(fd, 0, 1);
+        if saved < 0 {
+            return saved as isize;
+        }
+        let seek_result = api::sys_lseek(fd, _offset as _, 0);
+        if seek_result < 0 {
+            return seek_result as isize;
+        }
+        let mut filled = 0;
+        let mut read_error = None;
+        while filled < length {
+            let n = api::sys_read(
+                fd,
+                data[filled..].as_mut_ptr() as *mut c_void,
+                length - filled,
+            );
+            if n < 0 {
+                read_error = Some(n);
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            filled += n as usize;
+        }
+        let restored = api::sys_lseek(fd, saved, 0);
+        if let Some(error) = read_error {
+            return error;
+        }
+        if restored < 0 {
+            return restored as isize;
+        }
+    }
+
+    let curr = current();
+    let mut space = curr.task_ext().aspace.lock();
+    let Some(start) = space.find_mmap_area(size, addr as usize) else {
+        return no_memory;
+    };
+    if space.map_alloc(start, size, protection.into(), true).is_err() {
+        return no_memory;
+    }
+    // AddrSpace::write copies through kernel physical-memory mappings,
+    // so the user mapping can retain its requested read-only permission.
+    if space.write(VirtAddr::from_usize(start.as_usize()), &data).is_err() {
+        let _ = space.unmap(start, size);
+        return -(LinuxError::EFAULT.code() as isize);
+    }
+    start.as_usize() as isize
 }
 
 fn sys_openat(dfd: c_int, fname: *const c_char, flags: c_int, mode: api::ctypes::mode_t) -> isize {
