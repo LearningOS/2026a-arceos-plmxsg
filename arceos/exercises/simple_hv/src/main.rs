@@ -53,7 +53,7 @@ fn main() {
     while !run_guest(&mut ctx) {
     }
 
-    panic!("Hypervisor ok!");
+    ax_println!("Hypervisor ok!");
 }
 
 fn prepare_vm_pgtable(ept_root: PhysAddr) {
@@ -68,11 +68,33 @@ fn prepare_vm_pgtable(ept_root: PhysAddr) {
 }
 
 fn run_guest(ctx: &mut VmCpuRegisters) -> bool {
+    let interrupts_enabled = sstatus::read().sie();
+    let saved_sie: usize;
+
     unsafe {
+        sstatus::clear_sie();
+        core::arch::asm!(
+            "csrrc {saved}, sie, {mask}",
+            saved = out(reg) saved_sie,
+            mask = in(reg) 1usize << 5,
+            options(nostack),
+        );
         _run_guest(ctx);
     }
 
-    vmexit_handler(ctx)
+    let finished = vmexit_handler(ctx);
+
+    unsafe {
+        core::arch::asm!(
+            "csrw sie, {saved}",
+            saved = in(reg) saved_sie,
+            options(nostack),
+        );
+        if interrupts_enabled {
+            sstatus::set_sie();
+        }
+    }
+    finished
 }
 
 #[allow(unreachable_code)]
@@ -102,16 +124,25 @@ fn vmexit_handler(ctx: &mut VmCpuRegisters) -> bool {
             }
         },
         Trap::Exception(Exception::IllegalInstruction) => {
-            panic!("Bad instruction: {:#x} sepc: {:#x}",
-                stval::read(),
-                ctx.guest_regs.sepc
-            );
+            // csrr a1, mhartid: expose the virtual hart identifier.
+            let instruction = stval::read();
+            if instruction != 0xf14025f3 {
+                panic!("Unsupported guest instruction: {:#x}, sepc: {:#x}",
+                    instruction, ctx.guest_regs.sepc);
+            }
+            ctx.guest_regs.gprs.set_reg(A1, 0x1234);
+            ctx.guest_regs.sepc += 4;
+            ax_println!("Emulated guest mhartid read");
         },
         Trap::Exception(Exception::LoadGuestPageFault) => {
-            panic!("LoadGuestPageFault: stval{:#x} sepc: {:#x}",
-                stval::read(),
-                ctx.guest_regs.sepc
-            );
+            // The exercise exposes a virtual 64-bit register at address 64.
+            if stval::read() != 64 {
+                panic!("Unsupported guest load: {:#x}, sepc: {:#x}",
+                    stval::read(), ctx.guest_regs.sepc);
+            }
+            ctx.guest_regs.gprs.set_reg(A0, 0x6688);
+            ctx.guest_regs.sepc += 4;
+            ax_println!("Emulated guest register read at address 64");
         },
         _ => {
             panic!(
