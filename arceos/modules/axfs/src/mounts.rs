@@ -1,3 +1,7 @@
+#[cfg(feature = "ramfs")]
+#[path = "../../../axfs_ramfs/src/lib.rs"]
+mod exercise_ramfs;
+
 use alloc::sync::Arc;
 use axfs_vfs::{VfsNodeType, VfsOps, VfsResult};
 
@@ -17,8 +21,8 @@ pub(crate) fn devfs() -> Arc<fs::devfs::DeviceFileSystem> {
 }
 
 #[cfg(feature = "ramfs")]
-pub(crate) fn ramfs() -> Arc<fs::ramfs::RamFileSystem> {
-    Arc::new(fs::ramfs::RamFileSystem::new())
+pub(crate) fn ramfs() -> Arc<exercise_ramfs::RamFileSystem> {
+    Arc::new(exercise_ramfs::RamFileSystem::new())
 }
 
 #[cfg(feature = "procfs")]

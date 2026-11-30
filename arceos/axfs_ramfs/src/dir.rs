@@ -4,9 +4,9 @@ use alloc::{string::String, vec::Vec};
 
 use axfs_vfs::{VfsDirEntry, VfsNodeAttr, VfsNodeOps, VfsNodeRef, VfsNodeType};
 use axfs_vfs::{VfsError, VfsResult};
-use spin::RwLock;
+use super::RwLock;
 
-use crate::file::FileNode;
+use super::file::FileNode;
 
 /// The directory node in the RAM filesystem.
 ///
@@ -163,6 +163,47 @@ impl VfsNodeOps for DirNode {
         } else {
             self.remove_node(name)
         }
+    }
+
+
+    fn rename(&self, src_path: &str, dst_path: &str) -> VfsResult {
+        let src = src_path.trim_start_matches('/');
+        let dst = dst_path.trim_start_matches('/');
+        let (src_parent, src_name) = src.rsplit_once('/').unwrap_or(("", src));
+        let (dst_parent, dst_name) = dst.rsplit_once('/').unwrap_or(("", dst));
+
+        if src_name.is_empty() || dst_name.is_empty()
+            || src_name == "." || src_name == ".."
+            || dst_name == "." || dst_name == ".."
+        {
+            return Err(VfsError::InvalidInput);
+        }
+        if src_parent != dst_parent {
+            return Err(VfsError::Unsupported);
+        }
+
+        if !src_parent.is_empty() {
+            let dir = self.this.upgrade().ok_or(VfsError::NotFound)?
+                .lookup(src_parent)?;
+            return dir.rename(src_name, dst_name);
+        }
+
+        let mut children = self.children.write();
+        let node = children.get(src_name).cloned().ok_or(VfsError::NotFound)?;
+        if src_name == dst_name {
+            return Ok(());
+        }
+        if node.get_attr()?.is_dir() {
+            return Err(VfsError::Unsupported);
+        }
+        if let Some(target) = children.get(dst_name) {
+            if target.get_attr()?.is_dir() {
+                return Err(VfsError::IsADirectory);
+            }
+        }
+        children.remove(src_name);
+        children.insert(dst_name.into(), node);
+        Ok(())
     }
 
     axfs_vfs::impl_vfs_dir_default! {}
